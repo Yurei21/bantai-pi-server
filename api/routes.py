@@ -2,7 +2,7 @@ import json
 import logging
 import time
 import os
-from fastapi import APIRouter, WebSocket, WebSocketDisconnect, HTTPException, Request
+from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect, HTTPException, Request
 from fastapi.responses import HTMLResponse, StreamingResponse
 import cv2
 
@@ -11,6 +11,7 @@ from cameras.pipeline import camera_manager
 from recording.recorder import recorder_manager
 from streaming.webrtc import webrtc_manager
 from streaming.cloudflare_sfu import sfu_publisher
+from api.auth import require_cloudflare_access
 from config.settings import CAMERA_DEVICES, CLIPS_DIR
 
 logger = logging.getLogger("bantai-server")
@@ -194,7 +195,7 @@ async def websocket_control(websocket: WebSocket):
     except WebSocketDisconnect:
         await manager.disconnect(websocket)
 
-@router.post("/offer")
+@router.post("/offer", dependencies=[Depends(require_cloudflare_access)])
 async def offer(request: Request):
     body = await request.json()
     offer_sdp = body.get("sdp")
@@ -213,7 +214,7 @@ async def offer(request: Request):
     except RuntimeError as e:
         raise HTTPException(status_code=503, detail=str(e)) from e
 
-@router.post("/api/sfu/publish")
+@router.post("/api/sfu/publish", dependencies=[Depends(require_cloudflare_access)])
 async def start_sfu_publish():
     if not sfu_publisher.configured:
         raise HTTPException(status_code=503, detail="Cloudflare SFU credentials are not configured")
@@ -228,13 +229,13 @@ async def start_sfu_publish():
         raise HTTPException(status_code=502, detail="Cloudflare SFU publication failed") from e
 
 
-@router.delete("/api/sfu/publish")
+@router.delete("/api/sfu/publish", dependencies=[Depends(require_cloudflare_access)])
 async def stop_sfu_publish():
     await sfu_publisher.stop()
     return {"status": "stopped"}
 
 
-@router.post("/api/sfu/subscribe")
+@router.post("/api/sfu/subscribe", dependencies=[Depends(require_cloudflare_access)])
 async def create_sfu_subscription(request: Request):
     body = await request.json()
     publisher_session_id = body.get("publisher_session_id")
@@ -275,7 +276,10 @@ async def create_sfu_subscription(request: Request):
         raise HTTPException(status_code=502, detail="Cloudflare SFU subscription failed") from e
 
 
-@router.put("/api/sfu/subscribe/{subscriber_session_id}/answer")
+@router.put(
+    "/api/sfu/subscribe/{subscriber_session_id}/answer",
+    dependencies=[Depends(require_cloudflare_access)],
+)
 async def answer_sfu_subscription(subscriber_session_id: str, request: Request):
     body = await request.json()
     description = body.get("sessionDescription")
@@ -291,7 +295,10 @@ async def answer_sfu_subscription(subscriber_session_id: str, request: Request):
         raise HTTPException(status_code=502, detail="Cloudflare SFU renegotiation failed") from e
 
 
-@router.delete("/api/sfu/subscribe/{subscriber_session_id}")
+@router.delete(
+    "/api/sfu/subscribe/{subscriber_session_id}",
+    dependencies=[Depends(require_cloudflare_access)],
+)
 async def close_sfu_subscription(subscriber_session_id: str):
     try:
         await sfu_publisher._close_session(subscriber_session_id)

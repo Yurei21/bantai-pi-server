@@ -8,7 +8,8 @@ from typing import List, Optional
 
 import cv2
 import uvicorn
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException
+from dotenv import load_dotenv
+from fastapi import Depends, FastAPI, WebSocket, WebSocketDisconnect, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -18,6 +19,10 @@ from aiortc import RTCPeerConnection, RTCSessionDescription, VideoStreamTrack
 from aiortc.contrib.media import MediaBlackhole, MediaRelay
 from av import VideoFrame
 import time
+
+load_dotenv()
+
+from api.auth import require_cloudflare_access
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("bantai-server")
@@ -273,7 +278,7 @@ async def websocket_camera(websocket: WebSocket, camera_id: int):
         if 'cap' in locals():
             cap.release()
 
-@app.post("/offer")
+@app.post("/offer", dependencies=[Depends(require_cloudflare_access)])
 async def offer(request: dict):
     offer = RTCSessionDescription(sdp=request["sdp"], type=request["type"])
     

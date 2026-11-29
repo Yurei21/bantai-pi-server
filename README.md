@@ -11,7 +11,7 @@ Local server for Raspberry Pi to connect with Flutter app via hotspot. Supports:
 ./start_server.sh
 ```
 
-For Cloudflare Realtime SFU, copy `.env.example` to `.env` on the Pi and set `CF_SFU_APP_ID` and `CF_SFU_APP_SECRET` locally. Never commit or share `.env`; it contains the server-side SFU secret. The Pi server does not yet publish camera tracks through the SFU.
+Copy `.env.example` to `.env` on the Pi and configure the Cloudflare SFU credentials and trusted Access service-token credentials. The `/offer` and `/api/sfu/*` routes validate the service-token headers; configure the same token only in trusted server-side clients. Never commit or share `.env`.
 
 Server runs on `http://0.0.0.0:8000`
 
@@ -19,7 +19,8 @@ Server runs on `http://0.0.0.0:8000`
 - `GET /` - Web interface
 - `WS /ws/control` - Control WebSocket for commands
 - `WS /ws/camera/{id}` - MJPEG stream per camera
-- `POST /offer` - WebRTC offer/answer for P2P streaming
+- `POST /offer` - WebRTC offer/answer for P2P streaming (Cloudflare Access service token required)
+- `/api/sfu/*` - Cloudflare SFU publish/subscribe (Cloudflare Access service token required)
 - `GET /health` - Health check
 - `GET /api/status` - Server status
 

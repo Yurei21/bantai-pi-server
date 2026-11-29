@@ -1,8 +1,9 @@
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from aiortc import RTCPeerConnection, RTCSessionDescription
 import logging
 import os
 
+from api.auth import require_cloudflare_access
 from services.camera_service import CameraStreamTrack
 from core.config import settings
 
@@ -11,7 +12,7 @@ logger = logging.getLogger("bantai-server")
 router = APIRouter()
 pcs = set()
 
-@router.post("/offer")
+@router.post("/offer", dependencies=[Depends(require_cloudflare_access)])
 async def offer(request: dict):
     try:
         offer = RTCSessionDescription(sdp=request["sdp"], type=request["type"])
