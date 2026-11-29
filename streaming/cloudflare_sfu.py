@@ -5,7 +5,6 @@ from typing import Any
 
 import httpx
 from aiortc import RTCConfiguration, RTCIceServer, RTCPeerConnection, RTCSessionDescription
-from aiortc.rtcicetransport import connection_kwargs
 
 from streaming.webrtc import CameraVideoTrack
 
@@ -20,16 +19,6 @@ class CloudflareSFUPublisher:
         self.turn_urls = [url.strip() for url in os.getenv("CF_SFU_TURN_URLS", "").split(",") if url.strip()]
         self.turn_username = os.getenv("CF_SFU_TURN_USERNAME", "").strip()
         self.turn_credential = os.getenv("CF_SFU_TURN_CREDENTIAL", "").strip()
-        self.ice_debug = os.getenv("CF_SFU_ICE_DEBUG", "").strip().lower() in {"1", "true", "yes"}
-        if self.ice_debug:
-            logging.getLogger("aioice").setLevel(logging.DEBUG)
-            logging.getLogger("aioice.ice").setLevel(logging.DEBUG)
-            logging.getLogger("aioice.turn").setLevel(logging.DEBUG)
-            logger.info("SFU publisher ICE diagnostics enabled")
-        logger.info(
-            "SFU environment check: turn_urls=%d username_set=%s credential_set=%s",
-            len(self.turn_urls), bool(self.turn_username), bool(self.turn_credential),
-        )
         self.pc: RTCPeerConnection | None = None
         self.session_id: str | None = None
         self._connection_task: asyncio.Task | None = None
@@ -77,15 +66,6 @@ class CloudflareSFUPublisher:
                 logger.info("SFU publisher configured with TURN relay (%d URL(s))", len(self.turn_urls))
             else:
                 logger.warning("SFU publisher has no TURN server configured; using STUN only")
-            turn_options = connection_kwargs(ice_servers)
-            if "turn_server" in turn_options:
-                logger.info(
-                    "SFU publisher TURN transport configured: server=%s:%s transport=%s tls=%s",
-                    turn_options["turn_server"][0],
-                    turn_options["turn_server"][1],
-                    turn_options["turn_transport"],
-                    turn_options["turn_ssl"],
-                )
             pc = RTCPeerConnection(RTCConfiguration(iceServers=ice_servers))
             self._log_peer_connection(pc, "publisher")
             session_id = None
@@ -99,7 +79,6 @@ class CloudflareSFUPublisher:
                 offer = await pc.createOffer()
                 await pc.setLocalDescription(offer)
                 await self._wait_for_ice(pc)
-                self._log_sdp_candidate_summary(pc.localDescription.sdp, "publisher local offer")
 
                 session = await self._request("POST", "/sessions/new")
                 session_id = session["sessionId"]
@@ -121,25 +100,15 @@ class CloudflareSFUPublisher:
                 if errors:
                     raise RuntimeError("SFU track publish failed: " + "; ".join(item.get("errorDescription", item["errorCode"]) for item in errors))
                 answer_sdp = description.get("sdp", "")
-                logger.info("SFU publisher Cloudflare session description type=%s", description.get("type"))
-                self._log_sdp_candidate_summary(answer_sdp, "publisher Cloudflare answer")
                 normalized_sdp = self._normalize_bundled_answer_candidates(answer_sdp)
                 if normalized_sdp != answer_sdp:
-                    logger.info("SFU publisher normalized bundled ICE candidates and DTLS attributes for aiortc")
+                    logger.debug("Normalized bundled ICE candidates and DTLS attributes for aiortc")
                 self._validate_remote_dtls_fingerprints(normalized_sdp)
                 await pc.setRemoteDescription(RTCSessionDescription(sdp=normalized_sdp, type=description["type"]))
-                if self.ice_debug:
-                    self._log_parsed_remote_ice(normalized_sdp, pc)
-                    self._log_remote_ice_configuration(pc)
                 self.pc = pc
                 self.session_id = session_id
                 logger.info("SFU publisher negotiation submitted; waiting for ICE connection")
-                diagnostics_task = asyncio.create_task(self._log_ice_checklist(pc))
-                try:
-                    await self._wait_for_connection(pc, timeout=60)
-                finally:
-                    diagnostics_task.cancel()
-                    await asyncio.gather(diagnostics_task, return_exceptions=True)
+                await self._wait_for_connection(pc, timeout=60)
                 if pc.connectionState != "connected":
                     raise RuntimeError(
                         f"SFU publisher failed to connect (ICE={pc.iceConnectionState}, peer={pc.connectionState})"
@@ -159,66 +128,6 @@ class CloudflareSFUPublisher:
                     except Exception:
                         logger.warning("Could not clean up failed SFU session %s", session_id)
                 raise
-
-    @staticmethod
-    def _candidate_counts(sdp: str) -> str:
-        counts = {}
-        for line in sdp.splitlines():
-            if not line.startswith("a=candidate:"):
-                continue
-            fields = line[2:].split()
-            if len(fields) >= 8 and fields[6].lower() == "typ":
-                candidate_type = fields[7].lower()
-                transport = fields[2].lower()
-                key = (candidate_type, transport)
-                counts[key] = counts.get(key, 0) + 1
-        return ", ".join(
-            f"{candidate_type}/{transport}={count}"
-            for (candidate_type, transport), count in sorted(counts.items())
-        ) or "none"
-
-    @staticmethod
-    def _log_sdp_candidate_summary(sdp: str, label: str) -> None:
-        logger.info("SFU %s ICE candidates: %s", label, CloudflareSFUPublisher._candidate_counts(sdp))
-        session_fingerprints = 0
-        session_setup = 0
-        media_sections = []
-        current = None
-        for line in sdp.splitlines():
-            if current is None:
-                if line.startswith("a=fingerprint:"):
-                    session_fingerprints += 1
-                elif line.startswith("a=setup:"):
-                    session_setup += 1
-            if line.startswith("m="):
-                if current is not None:
-                    media_sections.append(current)
-                current = {"mid": None, "ice_ufrag": False, "ice_pwd": False, "fingerprints": 0, "setup": False, "candidates": 0, "end_of_candidates": False}
-            elif current is not None:
-                if line.startswith("a=mid:"):
-                    current["mid"] = line[6:]
-                elif line.startswith("a=ice-ufrag:"):
-                    current["ice_ufrag"] = True
-                elif line.startswith("a=ice-pwd:"):
-                    current["ice_pwd"] = True
-                elif line.startswith("a=fingerprint:"):
-                    current["fingerprints"] += 1
-                elif line.startswith("a=setup:"):
-                    current["setup"] = True
-                elif line.startswith("a=candidate:"):
-                    current["candidates"] += 1
-                elif line == "a=end-of-candidates":
-                    current["end_of_candidates"] = True
-        if current is not None:
-            media_sections.append(current)
-        logger.info(
-            "SFU %s SDP DTLS structure: session_fingerprints=%d session_setup=%d media=%s",
-            label,
-            session_fingerprints,
-            session_setup,
-            [{"mid": item["mid"], "fingerprints": item["fingerprints"], "setup": item["setup"]} for item in media_sections],
-        )
-        logger.info("SFU %s SDP ICE structure (values omitted): %s", label, media_sections or "no media sections")
 
     @staticmethod
     def _log_peer_connection(pc: RTCPeerConnection, label: str) -> None:
@@ -354,136 +263,6 @@ class CloudflareSFUPublisher:
                 )
 
     @staticmethod
-    def _log_parsed_remote_ice(sdp_text: str, pc: RTCPeerConnection) -> None:
-        from aiortc.sdp import SessionDescription
-
-        parsed = SessionDescription.parse(sdp_text)
-        parsed_transports = {}
-        for index, media in enumerate(parsed.media):
-            dtls = getattr(media, "dtls", None)
-            fingerprints = getattr(dtls, "fingerprints", None) or []
-            setup = getattr(dtls, "role", None)
-            logger.info(
-                "SFU remote DTLS SDP media index=%d mid=%s fingerprints=%d setup_present=%s",
-                index,
-                getattr(getattr(media, "rtp", None), "muxId", None),
-                len(fingerprints),
-                setup is not None,
-            )
-            mid = media.rtp.muxId
-            count = len(media.ice_candidates)
-            parsed_transports.setdefault(mid, []).append(count)
-            logger.info(
-                "SFU parsed remote ICE media index=%d mid=%s candidates=%d end_of_candidates=%s",
-                index,
-                mid,
-                count,
-                media.ice_candidates_complete,
-            )
-
-        remote_dtls = getattr(pc, "_RTCPeerConnection__remoteDtls", {})
-        for index, (transceiver, parameters) in enumerate(remote_dtls.items()):
-            fingerprints = getattr(parameters, "fingerprints", None) or []
-            logger.info(
-                "SFU aiortc remote DTLS parameters index=%d mid=%s fingerprints=%d role_present=%s",
-                index,
-                getattr(transceiver, "mid", None),
-                len(fingerprints),
-                getattr(parameters, "role", None) is not None,
-            )
-        logger.info("SFU parsed remote ICE candidate counts by MID: %s", parsed_transports)
-        for index, transport in enumerate(pc._RTCPeerConnection__iceTransports):
-            remote_candidates = list(transport._connection.remote_candidates)
-            logger.info(
-                "SFU parsed-to-transport ICE comparison transport=%d remote_candidates=%d candidate_details=%s",
-                index,
-                len(remote_candidates),
-                [
-                    {
-                        "type": candidate.type,
-                        "protocol": candidate.transport,
-                        "address_family": 6 if ":" in candidate.host else 4,
-                        "port": candidate.port,
-                    }
-                    for candidate in remote_candidates
-                ],
-            )
-
-    @staticmethod
-    def _log_remote_ice_configuration(pc: RTCPeerConnection) -> None:
-        transports = list(pc._RTCPeerConnection__iceTransports)
-        transport_indexes = {id(transport): index for index, transport in enumerate(transports)}
-        for transceiver in pc.getTransceivers():
-            dtls_transport = transceiver.receiver.transport
-            ice_transport = dtls_transport.transport
-            transport_index = transport_indexes.get(id(ice_transport))
-            connection = ice_transport._connection
-            logger.info(
-                "SFU ICE MID mapping mid=%s kind=%s direction=%s transport=%s remote_candidates=%d",
-                transceiver.mid,
-                transceiver.kind,
-                transceiver.direction,
-                transport_index if transport_index is not None else "unmapped",
-                len(connection.remote_candidates),
-            )
-        for index, transport in enumerate(transports):
-            connection = transport._connection
-            remote_candidates = list(connection.remote_candidates)
-            logger.info(
-                "SFU ICE remote configuration transport=%d role=%s remote_candidates=%d candidates=%s",
-                index,
-                connection.ice_controlling,
-                len(remote_candidates),
-                [
-                    {
-                        "type": candidate.type,
-                        "protocol": candidate.transport,
-                        "address_family": 6 if ":" in candidate.host else 4,
-                        "port": candidate.port,
-                    }
-                    for candidate in remote_candidates
-                ],
-            )
-
-    @staticmethod
-    async def _log_ice_checklist(pc: RTCPeerConnection) -> None:
-        try:
-            last_states = {}
-            while pc.connectionState not in ("connected", "failed", "closed"):
-                transports = list(pc._RTCPeerConnection__iceTransports)
-                for index, transport in enumerate(transports):
-                    connection = transport._connection
-                    checklist = getattr(connection, "_check_list", None)
-                    if checklist is None:
-                        checklist = getattr(connection, "check_list", None)
-                    pairs = [
-                        {
-                            "state": pair.state,
-                            "nominated": pair.nominated,
-                            "local_type": pair.local_candidate.type,
-                            "local_protocol": pair.local_candidate.transport,
-                            "remote_type": pair.remote_candidate.type,
-                            "remote_protocol": pair.remote_candidate.transport,
-                        }
-                        for pair in (checklist or [])
-                    ]
-                    state_key = (transport.state, tuple((p["state"], p["nominated"]) for p in pairs))
-                    if last_states.get(index) != state_key:
-                        logger.info(
-                            "SFU ICE checklist transport=%d state=%s remote_candidates=%d pairs=%s",
-                            index,
-                            transport.state,
-                            len(connection.remote_candidates),
-                            pairs if checklist is not None else "unavailable",
-                        )
-                        last_states[index] = state_key
-                await asyncio.sleep(0.5)
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            logger.warning("Could not inspect SFU ICE checklist", exc_info=True)
-
-    @staticmethod
     async def _wait_for_connection(pc: RTCPeerConnection, timeout: float) -> None:
         if pc.connectionState in ("connected", "failed", "closed"):
             return
@@ -498,12 +277,9 @@ class CloudflareSFUPublisher:
             await asyncio.wait_for(event.wait(), timeout=timeout)
         except asyncio.TimeoutError:
             logger.error(
-                "SFU publisher ICE timed out (ICE=%s, peer=%s, local_candidates=%s)",
+                "SFU publisher ICE timed out (ICE=%s, peer=%s)",
                 pc.iceConnectionState,
                 pc.connectionState,
-                CloudflareSFUPublisher._candidate_counts(
-                    pc.localDescription.sdp if pc.localDescription else ""
-                ),
             )
             raise
 
