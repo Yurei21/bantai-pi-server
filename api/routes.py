@@ -310,14 +310,16 @@ async def close_sfu_subscription(subscriber_session_id: str):
 
 @router.get("/stream/mjpeg/{camera_id}")
 async def mjpeg_stream(camera_id: int):
+    if camera_id not in (0, 1):
+        raise HTTPException(status_code=404, detail="Camera not found")
+
+    if not camera_manager.running:
+        camera_manager.start_all([0, 1])
+    pipeline = camera_manager.get_pipeline(f"cam{camera_id}")
+    if pipeline is None:
+        raise HTTPException(status_code=503, detail="Camera pipeline is unavailable")
+
     def generate():
-        if camera_id not in [0, 1]:
-            return
-        if not camera_manager.running:
-            camera_manager.start_all([0, 1])
-        pipeline = camera_manager.get_pipeline(f"cam{camera_id}")
-        if not pipeline:
-            return
         while True:
             frame = pipeline.get_frame()
             if frame is not None:
@@ -327,7 +329,11 @@ async def mjpeg_stream(camera_id: int):
             import time
             time.sleep(0.066)
     
-    return StreamingResponse(generate(), media_type="multipart/x-mixed-replace; boundary=frame")
+    return StreamingResponse(
+        generate(),
+        media_type="multipart/x-mixed-replace; boundary=frame",
+        headers={"Cache-Control": "no-store"},
+    )
 
 @router.get("/api/status")
 async def api_status():
