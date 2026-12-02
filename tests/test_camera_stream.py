@@ -4,7 +4,35 @@ from unittest.mock import Mock, patch
 
 from fastapi import HTTPException
 
-from api.routes import mjpeg_stream
+from api.routes import health, mjpeg_stream
+
+
+class PiHealthRouteTests(unittest.IsolatedAsyncioTestCase):
+    async def test_returns_live_camera_and_recording_state(self):
+        camera_manager = SimpleNamespace(
+            running=True,
+            get_all_pipelines=Mock(return_value={"cam0": object(), "cam1": object()}),
+        )
+        recorder_manager = SimpleNamespace(
+            recorders={"cam0": object()},
+            rolling_active=True,
+        )
+
+        with patch("api.routes.camera_manager", camera_manager):
+            with patch("api.routes.recorder_manager", recorder_manager):
+                payload = await health()
+
+        self.assertEqual(
+            payload,
+            {
+                "status": "healthy",
+                "dual_cameras": True,
+                "cameras_running": True,
+                "pipelines": 2,
+                "recorders": 1,
+                "rolling": True,
+            },
+        )
 
 
 class MjpegCameraStreamTests(unittest.IsolatedAsyncioTestCase):

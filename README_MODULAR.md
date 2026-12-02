@@ -50,7 +50,8 @@ Commands:
 
 ### HTTP Endpoints
 - `GET /` - Web interface
-- `GET /health` - Health check
+- `GET /health` - Health check (`status`, `dual_cameras`, `cameras_running`,
+  `pipelines`, `recorders`, and `rolling`)
 - `GET /api/status` - Status
 - `GET /api/clips` - List recorded clips
 - `GET /stream/mjpeg/{camera_id}` - MJPEG preview (0 or 1)

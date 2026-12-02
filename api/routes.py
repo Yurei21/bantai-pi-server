@@ -364,6 +364,7 @@ async def health():
     return {
         "status": "healthy",
         "dual_cameras": True,
+        "cameras_running": camera_manager.running,
         "pipelines": len(camera_manager.get_all_pipelines()),
         "recorders": len(recorder_manager.recorders),
         "rolling": recorder_manager.rolling_active
