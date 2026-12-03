@@ -1,4 +1,4 @@
-# Bantai Pi Server
+ # Bantai Pi Server
 
 Local server for Raspberry Pi to connect with Flutter app via hotspot. Supports:
 - WebSocket control for commands (start rolling, stop rolling)
