@@ -48,6 +48,8 @@ async def shutdown_event():
     await webrtc_manager.close_all()
     from streaming.cloudflare_sfu import sfu_publisher
     await sfu_publisher.stop()
+    from services.imu_safety_service import imu_safety_service
+    await imu_safety_service.stop()
 
 if __name__ == "__main__":
     logger.info(f"Starting server on {HOST}:{PORT}")

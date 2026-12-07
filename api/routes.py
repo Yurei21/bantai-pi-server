@@ -13,6 +13,7 @@ from streaming.webrtc import webrtc_manager
 from streaming.cloudflare_sfu import sfu_publisher
 from api.auth import require_cloudflare_access
 from config.settings import CAMERA_DEVICES, CLIPS_DIR
+from services.imu_safety_service import imu_safety_service
 
 logger = logging.getLogger("bantai-server")
 router = APIRouter()
@@ -369,3 +370,22 @@ async def health():
         "recorders": len(recorder_manager.recorders),
         "rolling": recorder_manager.rolling_active
     }
+
+
+@router.post("/api/imu/monitor/start", dependencies=[Depends(require_cloudflare_access)])
+async def start_imu_monitor():
+    try:
+        return await imu_safety_service.start()
+    except (ImportError, OSError, RuntimeError, ValueError) as e:
+        logger.error("Could not start MPU6050 safety monitoring: %s", e)
+        raise HTTPException(status_code=503, detail=str(e)) from e
+
+
+@router.post("/api/imu/monitor/stop", dependencies=[Depends(require_cloudflare_access)])
+async def stop_imu_monitor():
+    return await imu_safety_service.stop()
+
+
+@router.get("/api/imu/monitor/status", dependencies=[Depends(require_cloudflare_access)])
+async def imu_monitor_status():
+    return imu_safety_service.status()
