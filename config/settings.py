@@ -1,4 +1,5 @@
 import os
+from pathlib import Path
 
 # Server settings
 HOST = os.getenv("BANTAI_HOST", "0.0.0.0")
@@ -14,6 +15,19 @@ MJPEG_QUALITY = 70
 
 # Recording settings
 CLIPS_DIR = os.getenv("BANTAI_CLIPS_DIR", "/home/bantai/bantai-server/clips")
+PROVISIONING_CREDENTIALS_FILE = Path(
+    os.getenv(
+        "BANTAI_PROVISIONING_CREDENTIALS_FILE",
+        str(
+            Path.home()
+            / ".local"
+            / "state"
+            / "bantai-provisioning"
+            / "hotspot"
+            / "hotspot_credentials.json"
+        ),
+    )
+)
 RECORDING_FPS = 25
 RECORDING_CODEC = "h264"
 RECORD_SEGMENT_DURATION = 30  # seconds per clip

@@ -1,5 +1,6 @@
 import json
 import logging
+import math
 import time
 import os
 from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect, HTTPException, Request
@@ -12,7 +13,11 @@ from recording.recorder import recorder_manager
 from streaming.webrtc import webrtc_manager
 from streaming.cloudflare_sfu import sfu_publisher
 from api.auth import require_cloudflare_access
-from config.settings import CAMERA_DEVICES, CLIPS_DIR
+from config.settings import (
+    CAMERA_DEVICES,
+    CLIPS_DIR,
+    PROVISIONING_CREDENTIALS_FILE,
+)
 
 logger = logging.getLogger("bantai-server")
 router = APIRouter()
@@ -306,6 +311,176 @@ async def close_sfu_subscription(subscriber_session_id: str):
     except Exception as e:
         logger.exception("Failed to close Cloudflare SFU subscription")
         raise HTTPException(status_code=502, detail="Cloudflare SFU subscription cleanup failed") from e
+
+
+def _recording_user_id(payload: dict) -> str:
+    user_id = payload.get("user_id")
+    if not isinstance(user_id, str) or not user_id.strip():
+        raise HTTPException(status_code=400, detail="Missing user_id")
+    return user_id.strip()
+
+
+def _recording_access_token(payload: dict) -> str:
+    access_token = payload.get("access_token")
+    if not isinstance(access_token, str) or not access_token.strip():
+        raise HTTPException(
+            status_code=400,
+            detail="Missing signed-in rider access token",
+        )
+    return access_token.strip()
+
+
+def _provisioned_identity() -> dict:
+    try:
+        identity = json.loads(PROVISIONING_CREDENTIALS_FILE.read_text())
+    except FileNotFoundError:
+        return {}
+    except (OSError, json.JSONDecodeError) as error:
+        logger.error("Could not read provisioned Pi identity: %s", error)
+        raise HTTPException(
+            status_code=503,
+            detail="Provisioned Pi identity is unavailable",
+        ) from error
+
+    if not isinstance(identity, dict):
+        raise HTTPException(
+            status_code=503,
+            detail="Provisioned Pi identity is invalid",
+        )
+    return identity
+
+
+@router.post("/api/recording/start")
+async def start_recording(payload: dict):
+    user_id = _recording_user_id(payload)
+    access_token = _recording_access_token(payload)
+    identity = _provisioned_identity()
+    provisioned_user_id = identity.get("user_id")
+    if provisioned_user_id and provisioned_user_id != user_id:
+        raise HTTPException(
+            status_code=409,
+            detail="user_id does not match the provisioned rider",
+        )
+    device_id = payload.get("device_id") or identity.get("device_id")
+    if not isinstance(device_id, str) or not device_id.strip():
+        raise HTTPException(
+            status_code=400,
+            detail="Missing provisioned Pi device identifier",
+        )
+    device_id = device_id.strip()
+    provisioned_device_id = identity.get("device_id")
+    if provisioned_device_id and provisioned_device_id != device_id:
+        raise HTTPException(
+            status_code=409,
+            detail="device_id does not match the provisioned Pi",
+        )
+    if (
+        recorder_manager.rolling_active
+        and (
+            recorder_manager.active_user_id != user_id
+            or recorder_manager.active_device_id != device_id
+        )
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail="Rolling recording is active for another rider or device",
+        )
+
+    if not camera_manager.running:
+        camera_manager.start_all([0, 1])
+    recorder_manager.setup_recorders(camera_manager)
+    try:
+        recorder_manager.start_rolling_all(
+            user_id=user_id,
+            device_id=device_id,
+            access_token=access_token,
+        )
+    except ValueError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    return {
+        "status": "recording",
+        "user_id": user_id,
+        "device_id": device_id,
+    }
+
+
+@router.post("/api/session/location")
+async def update_session_location(payload: dict):
+    user_id = _recording_user_id(payload)
+    access_token = _recording_access_token(payload)
+    latitude = payload.get("latitude")
+    longitude = payload.get("longitude")
+    if (
+        isinstance(latitude, bool)
+        or not isinstance(latitude, (int, float))
+        or not math.isfinite(latitude)
+        or not -90 <= latitude <= 90
+        or isinstance(longitude, bool)
+        or not isinstance(longitude, (int, float))
+        or not math.isfinite(longitude)
+        or not -180 <= longitude <= 180
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid latitude or longitude",
+        )
+    if not recorder_manager.update_active_location(
+        user_id,
+        float(latitude),
+        float(longitude),
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail="No active session belongs to this user",
+        )
+    if not recorder_manager.update_active_access_token(user_id, access_token):
+        raise HTTPException(
+            status_code=409,
+            detail="No active session belongs to this user",
+        )
+    return {"status": "location_updated"}
+
+
+@router.post("/api/session/token")
+async def update_session_token(payload: dict):
+    user_id = _recording_user_id(payload)
+    access_token = _recording_access_token(payload)
+    if not recorder_manager.update_active_access_token(user_id, access_token):
+        raise HTTPException(
+            status_code=409,
+            detail="No active session belongs to this user",
+        )
+    return {"status": "token_updated"}
+
+
+@router.post("/api/recording/stop")
+async def stop_recording(payload: dict):
+    user_id = _recording_user_id(payload)
+    if (
+        recorder_manager.rolling_active
+        and recorder_manager.active_user_id != user_id
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail="Rolling recording is active for another user",
+        )
+
+    recorder_manager.stop_rolling_all()
+    return {"status": "stopped", "user_id": user_id}
+
+
+@router.get(
+    "/api/session/context",
+    dependencies=[Depends(require_cloudflare_access)],
+)
+async def get_session_context():
+    return {
+        "active": recorder_manager.rolling_active,
+        "user_id": recorder_manager.active_user_id,
+        "device_id": recorder_manager.active_device_id,
+        "location": recorder_manager.active_location,
+        "access_token": recorder_manager.active_access_token,
+    }
 
 
 @router.get("/stream/mjpeg/{camera_id}")
