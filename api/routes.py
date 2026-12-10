@@ -322,16 +322,6 @@ def _recording_user_id(payload: dict) -> str:
     return user_id.strip()
 
 
-def _recording_access_token(payload: dict) -> str:
-    access_token = payload.get("access_token")
-    if not isinstance(access_token, str) or not access_token.strip():
-        raise HTTPException(
-            status_code=400,
-            detail="Missing signed-in rider access token",
-        )
-    return access_token.strip()
-
-
 def _provisioned_identity() -> dict:
     try:
         identity = json.loads(PROVISIONING_CREDENTIALS_FILE.read_text())
@@ -355,7 +345,6 @@ def _provisioned_identity() -> dict:
 @router.post("/api/recording/start")
 async def start_recording(payload: dict):
     user_id = _recording_user_id(payload)
-    access_token = _recording_access_token(payload)
     identity = _provisioned_identity()
     provisioned_user_id = identity.get("user_id")
     if provisioned_user_id and provisioned_user_id != user_id:
@@ -395,7 +384,6 @@ async def start_recording(payload: dict):
         recorder_manager.start_rolling_all(
             user_id=user_id,
             device_id=device_id,
-            access_token=access_token,
         )
     except ValueError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
@@ -409,7 +397,6 @@ async def start_recording(payload: dict):
 @router.post("/api/session/location")
 async def update_session_location(payload: dict):
     user_id = _recording_user_id(payload)
-    access_token = _recording_access_token(payload)
     latitude = payload.get("latitude")
     longitude = payload.get("longitude")
     if (
@@ -435,24 +422,7 @@ async def update_session_location(payload: dict):
             status_code=409,
             detail="No active session belongs to this user",
         )
-    if not recorder_manager.update_active_access_token(user_id, access_token):
-        raise HTTPException(
-            status_code=409,
-            detail="No active session belongs to this user",
-        )
     return {"status": "location_updated"}
-
-
-@router.post("/api/session/token")
-async def update_session_token(payload: dict):
-    user_id = _recording_user_id(payload)
-    access_token = _recording_access_token(payload)
-    if not recorder_manager.update_active_access_token(user_id, access_token):
-        raise HTTPException(
-            status_code=409,
-            detail="No active session belongs to this user",
-        )
-    return {"status": "token_updated"}
 
 
 @router.post("/api/recording/stop")
@@ -481,7 +451,6 @@ async def get_session_context():
         "user_id": recorder_manager.active_user_id,
         "device_id": recorder_manager.active_device_id,
         "location": recorder_manager.active_location,
-        "access_token": recorder_manager.active_access_token,
     }
 
 

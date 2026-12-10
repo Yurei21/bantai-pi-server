@@ -8,7 +8,6 @@ from api.routes import (
     start_recording,
     stop_recording,
     update_session_location,
-    update_session_token,
 )
 
 
@@ -36,7 +35,6 @@ class RecordingRouteTests(unittest.IsolatedAsyncioTestCase):
             result = await start_recording(
                 {
                     "user_id": "rider-123",
-                    "access_token": "jwt-token",
                 }
             )
 
@@ -45,7 +43,6 @@ class RecordingRouteTests(unittest.IsolatedAsyncioTestCase):
         recorder_manager.start_rolling_all.assert_called_once_with(
             user_id="rider-123",
             device_id="pi-123",
-            access_token="jwt-token",
         )
         self.assertEqual(
             result,
@@ -74,7 +71,6 @@ class RecordingRouteTests(unittest.IsolatedAsyncioTestCase):
                     {
                         "user_id": "rider-123",
                         "device_id": "pi-123",
-                        "access_token": "jwt-token",
                     }
                 )
 
@@ -89,7 +85,6 @@ class RecordingRouteTests(unittest.IsolatedAsyncioTestCase):
                 await update_session_location(
                     {
                         "user_id": "rider-123",
-                        "access_token": "jwt-token",
                         "latitude": 10.0,
                         "longitude": 20.0,
                     }
@@ -100,13 +95,11 @@ class RecordingRouteTests(unittest.IsolatedAsyncioTestCase):
     async def test_location_update_saves_coordinates_for_active_user(self):
         recorder_manager = SimpleNamespace(
             update_active_location=Mock(return_value=True),
-            update_active_access_token=Mock(return_value=True),
         )
         with patch("api.routes.recorder_manager", recorder_manager):
             result = await update_session_location(
                 {
                     "user_id": "rider-123",
-                    "access_token": "jwt-token",
                     "latitude": 10.5,
                     "longitude": 20.25,
                 }
@@ -117,10 +110,6 @@ class RecordingRouteTests(unittest.IsolatedAsyncioTestCase):
             10.5,
             20.25,
         )
-        recorder_manager.update_active_access_token.assert_called_once_with(
-            "rider-123",
-            "jwt-token",
-        )
         self.assertEqual(result, {"status": "location_updated"})
 
     async def test_location_update_rejects_invalid_coordinates(self):
@@ -128,31 +117,12 @@ class RecordingRouteTests(unittest.IsolatedAsyncioTestCase):
             await update_session_location(
                 {
                     "user_id": "rider-123",
-                    "access_token": "jwt-token",
                     "latitude": 91,
                     "longitude": 20,
                 }
             )
 
         self.assertEqual(raised.exception.status_code, 400)
-
-    async def test_token_refresh_updates_active_session(self):
-        recorder_manager = SimpleNamespace(
-            update_active_access_token=Mock(return_value=True),
-        )
-        with patch("api.routes.recorder_manager", recorder_manager):
-            result = await update_session_token(
-                {
-                    "user_id": "rider-123",
-                    "access_token": "new-jwt-token",
-                }
-            )
-
-        recorder_manager.update_active_access_token.assert_called_once_with(
-            "rider-123",
-            "new-jwt-token",
-        )
-        self.assertEqual(result, {"status": "token_updated"})
 
     async def test_stop_rejects_a_different_active_user(self):
         recorder_manager = SimpleNamespace(

@@ -112,14 +112,13 @@ class RollingRecorderManager:
         self.active_user_id = None
         self.active_device_id = None
         self.active_location = None
-        self.active_access_token = None
     
     def setup_recorders(self, camera_manager):
         for name, pipeline in camera_manager.get_all_pipelines().items():
             if name not in self.recorders:
                 self.recorders[name] = RollingRecorder(name, pipeline)
     
-    def start_rolling_all(self, user_id=None, device_id=None, access_token=None):
+    def start_rolling_all(self, user_id=None, device_id=None):
         if self.rolling_active:
             if user_id is None or (
                 user_id == self.active_user_id
@@ -133,7 +132,6 @@ class RollingRecorderManager:
         self.active_user_id = user_id
         self.active_device_id = device_id
         self.active_location = None
-        self.active_access_token = access_token
         self.rolling_active = True
         logger.info("Started rolling for all cameras")
 
@@ -146,12 +144,6 @@ class RollingRecorderManager:
         }
         return True
 
-    def update_active_access_token(self, user_id, access_token):
-        if not self.rolling_active or user_id != self.active_user_id:
-            return False
-        self.active_access_token = access_token
-        return True
-    
     def stop_rolling_all(self):
         for recorder in self.recorders.values():
             recorder.stop_rolling()
@@ -159,7 +151,6 @@ class RollingRecorderManager:
         self.active_user_id = None
         self.active_device_id = None
         self.active_location = None
-        self.active_access_token = None
         logger.info("Stopped rolling for all cameras")
     
     def stop_all(self):
@@ -170,6 +161,5 @@ class RollingRecorderManager:
         self.active_user_id = None
         self.active_device_id = None
         self.active_location = None
-        self.active_access_token = None
 
 recorder_manager = RollingRecorderManager()
