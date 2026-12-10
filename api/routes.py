@@ -500,10 +500,113 @@ async def list_clips():
         if os.path.exists(CLIPS_DIR):
             for f in sorted(os.listdir(CLIPS_DIR), reverse=True):
                 if f.endswith(('.mp4', '.avi', '.h264')):
-                    clips.append(f)
+                    filepath = os.path.join(CLIPS_DIR, f)
+                    stat = os.stat(filepath)
+                    clips.append({
+                        "filename": f,
+                        "size": stat.st_size,
+                        "created_at": stat.st_ctime,
+                        "modified_at": stat.st_mtime,
+                    })
         return {"clips": clips, "count": len(clips)}
     except Exception as e:
         return {"clips": [], "error": str(e)}
+
+
+@router.get("/api/clips/{filename}")
+async def get_clip_info(filename: str):
+    if not filename.endswith(('.mp4', '.avi', '.h264')):
+        raise HTTPException(status_code=400, detail="Invalid clip format")
+    
+    filepath = os.path.join(CLIPS_DIR, filename)
+    if not os.path.exists(filepath):
+        raise HTTPException(status_code=404, detail="Clip not found")
+    
+    stat = os.stat(filepath)
+    return {
+        "filename": filename,
+        "size": stat.st_size,
+        "created_at": stat.st_ctime,
+        "modified_at": stat.st_mtime,
+        "path": filepath,
+    }
+
+
+@router.get("/api/clips/{filename}/download")
+async def download_clip(filename: str):
+    if not filename.endswith(('.mp4', '.avi', '.h264')):
+        raise HTTPException(status_code=400, detail="Invalid clip format")
+    
+    filepath = os.path.join(CLIPS_DIR, filename)
+    if not os.path.exists(filepath):
+        raise HTTPException(status_code=404, detail="Clip not found")
+    
+    from fastapi.responses import FileResponse
+    return FileResponse(
+        filepath,
+        media_type="video/mp4",
+        filename=filename,
+    )
+
+
+@router.get("/api/clips/{filename}/stream")
+async def stream_clip(filename: str, request: Request):
+    if not filename.endswith(('.mp4', '.avi', '.h264')):
+        raise HTTPException(status_code=400, detail="Invalid clip format")
+    
+    filepath = os.path.join(CLIPS_DIR, filename)
+    if not os.path.exists(filepath):
+        raise HTTPException(status_code=404, detail="Clip not found")
+    
+    from fastapi.responses import FileResponse
+    file_size = os.path.getsize(filepath)
+    
+    range_header = request.headers.get("range")
+    if range_header:
+        start, end = 0, file_size - 1
+        if range_header.startswith("bytes="):
+            range_value = range_header[6:]
+            if "-" in range_value:
+                start_str, end_str = range_value.split("-", 1)
+                if start_str:
+                    start = int(start_str)
+                if end_str:
+                    end = int(end_str)
+        
+        length = end - start + 1
+        with open(filepath, "rb") as f:
+            f.seek(start)
+            data = f.read(length)
+        
+        from fastapi.responses import Response
+        return Response(
+            content=data,
+            status_code=206,
+            headers={
+                "Content-Range": f"bytes {start}-{end}/{file_size}",
+                "Accept-Ranges": "bytes",
+                "Content-Length": str(length),
+                "Content-Type": "video/mp4",
+            },
+        )
+    
+    return FileResponse(
+        filepath,
+        media_type="video/mp4",
+    )
+
+
+@router.delete("/api/clips/{filename}")
+async def delete_clip(filename: str):
+    if not filename.endswith(('.mp4', '.avi', '.h264')):
+        raise HTTPException(status_code=400, detail="Invalid clip format")
+    
+    filepath = os.path.join(CLIPS_DIR, filename)
+    if not os.path.exists(filepath):
+        raise HTTPException(status_code=404, detail="Clip not found")
+    
+    os.remove(filepath)
+    return {"status": "deleted", "filename": filename}
 
 @router.get("/health")
 async def health():
