@@ -248,6 +248,14 @@ async def create_sfu_subscription(request: Request):
     publisher_session_id = body.get("publisher_session_id")
     if not publisher_session_id:
         raise HTTPException(status_code=400, detail="Missing publisher_session_id")
+    track_names = body.get("tracks", ["cam0", "cam1"])
+    if (
+        not isinstance(track_names, list)
+        or not track_names
+        or any(name not in {"cam0", "cam1"} for name in track_names)
+        or len(set(track_names)) != len(track_names)
+    ):
+        raise HTTPException(status_code=400, detail="tracks must be a non-empty unique list containing cam0 and/or cam1")
     if not sfu_publisher.configured:
         raise HTTPException(status_code=503, detail="Cloudflare SFU credentials are not configured")
     subscriber_id = None
@@ -258,8 +266,8 @@ async def create_sfu_subscription(request: Request):
         result = await sfu_publisher._request(
             "POST", f"/sessions/{subscriber_id}/tracks/new",
             json={"tracks": [
-                {"location": "remote", "sessionId": publisher_session_id, "trackName": "cam0"},
-                {"location": "remote", "sessionId": publisher_session_id, "trackName": "cam1"},
+                {"location": "remote", "sessionId": publisher_session_id, "trackName": name}
+                for name in track_names
             ]},
         )
         track_results = result.get("tracks", [])
