@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import os
+from datetime import datetime, timezone
 from typing import Any
 
 import httpx
@@ -14,6 +15,29 @@ from streaming.webrtc import CameraVideoTrack
 logger = logging.getLogger("bantai-server")
 _relay_only_ice_enabled = False
 _dtls_datagram_trace_enabled = False
+
+
+def summarize_sdp_candidates(sdp: str, limit: int = 32) -> list[dict[str, str]]:
+    """Return candidate routing metadata without logging SDP credentials or attributes."""
+    candidates = []
+    mid = "session"
+    for line in sdp.splitlines():
+        if line.startswith("a=mid:"):
+            mid = line[6:]
+        elif line.startswith("a=candidate:"):
+            fields = line.split()
+            if len(fields) < 8 or fields[6] != "typ":
+                continue
+            candidates.append({
+                "mid": mid,
+                "protocol": fields[2].lower(),
+                "address": fields[4],
+                "port": fields[5],
+                "type": fields[7].lower(),
+            })
+            if len(candidates) >= limit:
+                break
+    return candidates
 
 
 def _enable_relay_only_ice() -> None:
@@ -119,6 +143,15 @@ class CloudflareSFUPublisher:
                 timeout=30,
             )
         response = await self._http.request(method, path, **kwargs)
+        logger.info(
+            "Cloudflare SFU API response: time_utc=%s app_id=%s method=%s path=%s status=%d cf_ray=%s",
+            datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
+            self.app_id,
+            method,
+            path,
+            response.status_code,
+            response.headers.get("cf-ray", "not-present"),
+        )
         response.raise_for_status()
         data = response.json()
         if data.get("errorCode"):
@@ -197,7 +230,11 @@ class CloudflareSFUPublisher:
                 errors = [item for item in results if item.get("errorCode")]
                 if errors:
                     raise RuntimeError("SFU track publish failed: " + "; ".join(item.get("errorDescription", item["errorCode"]) for item in errors))
-                logger.info("Cloudflare SFU publisher track allocation results: %s", results)
+                logger.info(
+                    "Cloudflare SFU publisher track allocation: session=%s results=%s",
+                    session_id,
+                    results,
+                )
                 answer_sdp = description.get("sdp", "")
                 normalized_sdp = self._normalize_bundled_answer_candidates(answer_sdp)
                 if normalized_sdp != answer_sdp:

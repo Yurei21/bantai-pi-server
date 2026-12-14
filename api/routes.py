@@ -11,7 +11,7 @@ from core.manager import manager
 from cameras.pipeline import camera_manager
 from recording.recorder import recorder_manager
 from streaming.webrtc import webrtc_manager
-from streaming.cloudflare_sfu import sfu_publisher
+from streaming.cloudflare_sfu import sfu_publisher, summarize_sdp_candidates
 from api.auth import require_cloudflare_access
 from config.settings import (
     CAMERA_DEVICES,
@@ -289,6 +289,12 @@ async def create_sfu_subscription(request: Request):
             "Cloudflare SFU subscriber offer ready: session=%s type=%s mids=%s sdp_bytes=%d",
             subscriber_id, description.get("type"), mids, len(sdp.encode("utf-8")),
         )
+        logger.info(
+            "Cloudflare SFU subscriber offer ICE candidates: publisher_session=%s subscriber_session=%s candidates=%s",
+            publisher_session_id,
+            subscriber_id,
+            summarize_sdp_candidates(sdp),
+        )
         return {"subscriber_session_id": subscriber_id, **result}
     except Exception as e:
         if subscriber_id:
@@ -314,6 +320,11 @@ async def answer_sfu_subscription(subscriber_session_id: str, request: Request):
     logger.info(
         "Submitting SFU subscriber answer: session=%s type=%s mids=%s sdp_bytes=%d",
         subscriber_session_id, description.get("type"), mids, len(sdp.encode("utf-8")),
+    )
+    logger.info(
+        "Submitting SFU subscriber answer ICE candidates: subscriber_session=%s candidates=%s",
+        subscriber_session_id,
+        summarize_sdp_candidates(sdp),
     )
     try:
         result = await sfu_publisher._request(
