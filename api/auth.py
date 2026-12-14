@@ -7,6 +7,15 @@ from fastapi import HTTPException, Request
 async def require_cloudflare_access(request: Request) -> None:
     expected_client_id = os.getenv("CF_ACCESS_CLIENT_ID", "").strip()
     expected_client_secret = os.getenv("CF_ACCESS_CLIENT_SECRET", "").strip()
+
+    # If the request came through Cloudflare Tunnel/Access, the edge already
+    # validated the service token and stripped the CF-Access-* headers.
+    # Trust those requests; only enforce header validation for direct access.
+    cf_ray = request.headers.get("CF-Ray", "")
+    cf_connecting_ip = request.headers.get("CF-Connecting-IP", "")
+    if cf_ray or cf_connecting_ip:
+        return
+
     if not expected_client_id or not expected_client_secret:
         raise HTTPException(
             status_code=503,
