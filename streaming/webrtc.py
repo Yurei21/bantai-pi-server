@@ -49,12 +49,22 @@ class WebRTCManager:
                 raise RuntimeError("Maximum number of streaming connections reached")
             pc = RTCPeerConnection()
             self.pcs.add(pc)
+
+        self._log_dtls_transports(pc)
         
         @pc.on("connectionstatechange")
         async def on_connectionstatechange():
-            logger.info(f"Connection state: {pc.connectionState} for {pc}")
+            logger.info(
+                "WebRTC peer connection state=%s ice_state=%s",
+                pc.connectionState,
+                pc.iceConnectionState,
+            )
             if pc.connectionState in ["failed", "closed"]:
                 await self._close_peer_connection(pc)
+
+        @pc.on("iceconnectionstatechange")
+        async def on_iceconnectionstatechange():
+            logger.info("WebRTC ICE connection state: %s", pc.iceConnectionState)
         
         try:
             for camera_name in sorted(pipelines.keys()):
@@ -64,8 +74,12 @@ class WebRTCManager:
         
             offer = RTCSessionDescription(sdp=offer_sdp, type=offer_type)
             await pc.setRemoteDescription(offer)
+            self._log_dtls_transports(pc)
+            self._log_setup_roles("remote", offer_sdp)
             answer = await pc.createAnswer()
             await pc.setLocalDescription(answer)
+            self._log_dtls_transports(pc)
+            self._log_setup_roles("local", pc.localDescription.sdp)
         
             return {
                 "sdp": pc.localDescription.sdp,
@@ -74,6 +88,54 @@ class WebRTCManager:
         except Exception:
             await self._close_peer_connection(pc)
             raise
+
+    @staticmethod
+    def _log_dtls_transports(pc: RTCPeerConnection) -> None:
+        logged_transports = set()
+
+        def log_transport(dtls_transport) -> None:
+            if dtls_transport in logged_transports:
+                return
+            logged_transports.add(dtls_transport)
+
+            def log_state() -> None:
+                logger.info("WebRTC DTLS transport state: %s", dtls_transport.state)
+
+            @dtls_transport.on("statechange")
+            def on_dtls_state_change():
+                log_state()
+
+            log_state()
+
+        @pc.on("track")
+        def on_track(track):
+            receiver = next(
+                (
+                    transceiver.receiver
+                    for transceiver in pc.getTransceivers()
+                    if transceiver.receiver.track == track
+                ),
+                None,
+            )
+            if receiver is not None:
+                log_transport(receiver.transport)
+
+        for transceiver in pc.getTransceivers():
+            log_transport(transceiver.sender.transport)
+            log_transport(transceiver.receiver.transport)
+
+    @staticmethod
+    def _log_setup_roles(side: str, sdp: str) -> None:
+        setup_roles = sorted({
+            line.partition(":")[2]
+            for line in sdp.splitlines()
+            if line.startswith("a=setup:")
+        })
+        logger.info(
+            "WebRTC %s SDP DTLS setup role(s): %s",
+            side,
+            ",".join(setup_roles) if setup_roles else "not present",
+        )
 
     async def _close_peer_connection(self, pc):
         if pc not in self.pcs:

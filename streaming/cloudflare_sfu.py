@@ -70,12 +70,19 @@ class CloudflareSFUPublisher:
             pc = RTCPeerConnection(RTCConfiguration(iceServers=ice_servers))
             self._log_peer_connection(pc, "publisher")
             session_id = None
+            logged_dtls_transports = set()
             try:
                 tracks = {}
                 for camera_name in ("cam0", "cam1"):
                     track = CameraVideoTrack(camera_name, pipelines[camera_name])
                     transceiver = pc.addTransceiver(track, direction="sendonly")
                     tracks[camera_name] = transceiver
+                    dtls_transport = transceiver.sender.transport
+                    if dtls_transport not in logged_dtls_transports:
+                        logged_dtls_transports.add(dtls_transport)
+                        self._log_dtls_transport(
+                            dtls_transport, "publisher", lambda: session_id
+                        )
 
                 offer = await pc.createOffer()
                 await pc.setLocalDescription(offer)
@@ -106,6 +113,9 @@ class CloudflareSFUPublisher:
                 if normalized_sdp != answer_sdp:
                     logger.debug("Normalized bundled ICE candidates and DTLS attributes for aiortc")
                 self._validate_remote_dtls_fingerprints(normalized_sdp)
+                self._log_sdp_setup_roles(
+                    "publisher", pc.localDescription.sdp, normalized_sdp
+                )
                 await pc.setRemoteDescription(RTCSessionDescription(sdp=normalized_sdp, type=description["type"]))
                 self.pc = pc
                 self.session_id = session_id
@@ -144,6 +154,37 @@ class CloudflareSFUPublisher:
         @pc.on("connectionstatechange")
         async def on_connection_state_change():
             logger.info("SFU %s peer connection state: %s", label, pc.connectionState)
+
+    @staticmethod
+    def _log_dtls_transport(dtls_transport, label: str, get_session_id) -> None:
+        def log_state() -> None:
+            logger.info(
+                "SFU %s DTLS state: %s (session_id=%s)",
+                label,
+                dtls_transport.state,
+                get_session_id() or "pending",
+            )
+
+        @dtls_transport.on("statechange")
+        def on_dtls_state_change():
+            log_state()
+
+        log_state()
+
+    @staticmethod
+    def _log_sdp_setup_roles(label: str, local_sdp: str, remote_sdp: str) -> None:
+        for side, sdp in (("local", local_sdp), ("remote", remote_sdp)):
+            setup_roles = sorted({
+                line.partition(":")[2]
+                for line in sdp.splitlines()
+                if line.startswith("a=setup:")
+            })
+            logger.info(
+                "SFU %s %s SDP DTLS setup role(s): %s",
+                label,
+                side,
+                ",".join(setup_roles) if setup_roles else "not present",
+            )
 
     @staticmethod
     def _normalize_bundled_answer_candidates(sdp_text: str) -> str:
