@@ -13,6 +13,7 @@ from streaming.webrtc import CameraVideoTrack
 
 logger = logging.getLogger("bantai-server")
 _relay_only_ice_enabled = False
+_dtls_datagram_trace_enabled = False
 
 
 def _enable_relay_only_ice() -> None:
@@ -29,6 +30,64 @@ def _enable_relay_only_ice() -> None:
 
     rtcicetransport.Connection = relay_connection
     _relay_only_ice_enabled = True
+
+
+def _enable_dtls_datagram_tracing() -> None:
+    """Log publisher DTLS datagram direction and size, never packet contents."""
+    global _dtls_datagram_trace_enabled
+    if _dtls_datagram_trace_enabled:
+        return
+
+    from aiortc import rtcdtlstransport
+
+    original_write_ssl = rtcdtlstransport.RTCDtlsTransport._write_ssl
+    original_recv_next = rtcdtlstransport.RTCDtlsTransport._recv_next
+
+    async def traced_write_ssl(transport):
+        ice_transport = transport.transport
+        original_send = ice_transport._send
+
+        async def traced_send(data):
+            logger.info(
+                "SFU publisher DTLS datagram sent: role=%s state=%s bytes=%d",
+                getattr(transport, "_role", None), transport.state, len(data),
+            )
+            return await original_send(data)
+
+        ice_transport._send = traced_send
+        try:
+            await original_write_ssl(transport)
+        finally:
+            ice_transport._send = original_send
+
+    async def traced_recv_next(transport):
+        ice_transport = transport.transport
+        original_recv = ice_transport._recv
+
+        async def traced_recv():
+            data = await original_recv()
+            logger.info(
+                "SFU publisher DTLS datagram received: role=%s state=%s bytes=%d",
+                getattr(transport, "_role", None), transport.state, len(data),
+            )
+            return data
+
+        ice_transport._recv = traced_recv
+        try:
+            await original_recv_next(transport)
+        finally:
+            ice_transport._recv = original_recv
+
+    rtcdtlstransport.RTCDtlsTransport._write_ssl = traced_write_ssl
+    rtcdtlstransport.RTCDtlsTransport._recv_next = traced_recv_next
+    _dtls_datagram_trace_enabled = True
+    logger.warning("SFU publisher DTLS datagram tracing enabled; packet contents are not logged")
+
+
+if os.getenv("CF_SFU_DTLS_DATAGRAM_TRACE", "0").strip().lower() in {
+    "1", "true", "yes", "on"
+}:
+    _enable_dtls_datagram_tracing()
 
 class CloudflareSFUPublisher:
     """Publish the Pi's shared camera pipelines as named SFU tracks."""
