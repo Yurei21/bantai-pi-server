@@ -4,6 +4,7 @@ import os
 from typing import Any
 
 import httpx
+from httpx import HTTPStatusError
 from aiortc import RTCConfiguration, RTCIceServer, RTCPeerConnection, RTCSessionDescription
 
 from streaming.webrtc import CameraVideoTrack
@@ -99,6 +100,7 @@ class CloudflareSFUPublisher:
                 errors = [item for item in results if item.get("errorCode")]
                 if errors:
                     raise RuntimeError("SFU track publish failed: " + "; ".join(item.get("errorDescription", item["errorCode"]) for item in errors))
+                logger.info("Cloudflare SFU publisher track allocation results: %s", results)
                 answer_sdp = description.get("sdp", "")
                 normalized_sdp = self._normalize_bundled_answer_candidates(answer_sdp)
                 if normalized_sdp != answer_sdp:
@@ -284,7 +286,7 @@ class CloudflareSFUPublisher:
             raise
 
     async def _monitor_connection(self, pc: RTCPeerConnection, session_id: str) -> None:
-        logger.info("SFU publisher monitoring connection (ICE=%s, peer=%s)", pc.iceConnectionState, pc.connectionState)
+        logger.info("SFU publisher monitoring connection (ICE=%s, peer=%s, DTLS=%s)", pc.iceConnectionState, pc.connectionState, self._dtls_states(pc))
         if pc.connectionState == "connected":
             return
         event = asyncio.Event()
@@ -303,8 +305,16 @@ class CloudflareSFUPublisher:
         if pc.connectionState == "connected":
             logger.info("SFU publisher connected")
         else:
-            logger.error("SFU publisher connection ended (ICE=%s, peer=%s)", pc.iceConnectionState, pc.connectionState)
+            logger.error("SFU publisher connection ended (ICE=%s, peer=%s, DTLS=%s)", pc.iceConnectionState, pc.connectionState, self._dtls_states(pc))
             await self._handle_connection_failure(pc, session_id)
+
+    @staticmethod
+    def _dtls_states(pc: RTCPeerConnection) -> list[str]:
+        return [
+            f"mid={transceiver.mid}:state={transceiver.sender.transport.state}"
+            for transceiver in pc.getTransceivers()
+            if transceiver.sender.transport is not None
+        ]
 
     async def _handle_connection_failure(self, pc: RTCPeerConnection, session_id: str) -> None:
         async with self._lock:
@@ -331,7 +341,22 @@ class CloudflareSFUPublisher:
         await asyncio.wait_for(event.wait(), timeout)
 
     async def _close_session(self, session_id: str) -> None:
-        state = await self._request("GET", f"/sessions/{session_id}")
+        try:
+            state = await self._request("GET", f"/sessions/{session_id}")
+        except HTTPStatusError as error:
+            if error.response.status_code == 410:
+                logger.info("Cloudflare SFU session %s has already ended; discarding stale session ID", session_id)
+                return
+            raise
+        track_snapshot = [
+            {
+                key: track[key]
+                for key in ("mid", "trackName", "kind", "status", "packetsReceived", "bytesReceived", "packetsSent", "bytesSent")
+                if key in track
+            }
+            for track in state.get("tracks", [])
+        ]
+        logger.info("Cloudflare SFU session snapshot before close: session=%s tracks=%s", session_id, track_snapshot)
         mids = [track["mid"] for track in state.get("tracks", []) if track.get("mid") is not None and track.get("status") != "inactive"]
         if mids:
             await self._request(

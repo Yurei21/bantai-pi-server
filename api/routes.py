@@ -252,6 +252,7 @@ async def create_sfu_subscription(request: Request):
         raise HTTPException(status_code=503, detail="Cloudflare SFU credentials are not configured")
     subscriber_id = None
     try:
+        logger.info("Creating Cloudflare SFU subscription from publisher session %s", publisher_session_id)
         session = await sfu_publisher._request("POST", "/sessions/new")
         subscriber_id = session["sessionId"]
         result = await sfu_publisher._request(
@@ -262,6 +263,7 @@ async def create_sfu_subscription(request: Request):
             ]},
         )
         track_results = result.get("tracks", [])
+        logger.info("Cloudflare SFU subscriber session %s track allocation: %s", subscriber_id, track_results)
         errors = [
             {key: track.get(key) for key in ("mid", "trackName", "errorCode", "errorDescription") if track.get(key) is not None}
             for track in track_results if track.get("errorCode")
@@ -272,6 +274,13 @@ async def create_sfu_subscription(request: Request):
             logger.error("Cloudflare SFU subscription response omitted session description; track results: %s", track_results)
         if errors or not result.get("sessionDescription"):
             raise RuntimeError("SFU subscription request failed")
+        description = result["sessionDescription"]
+        sdp = description.get("sdp", "")
+        mids = [line[6:] for line in sdp.splitlines() if line.startswith("a=mid:")]
+        logger.info(
+            "Cloudflare SFU subscriber offer ready: session=%s type=%s mids=%s sdp_bytes=%d",
+            subscriber_id, description.get("type"), mids, len(sdp.encode("utf-8")),
+        )
         return {"subscriber_session_id": subscriber_id, **result}
     except Exception as e:
         if subscriber_id:
@@ -292,11 +301,19 @@ async def answer_sfu_subscription(subscriber_session_id: str, request: Request):
     description = body.get("sessionDescription")
     if not description or description.get("type") != "answer" or not description.get("sdp"):
         raise HTTPException(status_code=400, detail="Missing answer sessionDescription")
+    sdp = description["sdp"]
+    mids = [line[6:] for line in sdp.splitlines() if line.startswith("a=mid:")]
+    logger.info(
+        "Submitting SFU subscriber answer: session=%s type=%s mids=%s sdp_bytes=%d",
+        subscriber_session_id, description.get("type"), mids, len(sdp.encode("utf-8")),
+    )
     try:
-        return await sfu_publisher._request(
+        result = await sfu_publisher._request(
             "PUT", f"/sessions/{subscriber_session_id}/renegotiate",
             json={"sessionDescription": description},
         )
+        logger.info("Cloudflare accepted SFU subscriber answer: session=%s response_keys=%s", subscriber_session_id, sorted(result.keys()))
+        return result
     except Exception as e:
         logger.exception("Failed to complete Cloudflare SFU subscription")
         raise HTTPException(status_code=502, detail="Cloudflare SFU renegotiation failed") from e
@@ -308,6 +325,7 @@ async def answer_sfu_subscription(subscriber_session_id: str, request: Request):
 )
 async def close_sfu_subscription(subscriber_session_id: str):
     try:
+        logger.info("Closing Cloudflare SFU subscriber session %s", subscriber_session_id)
         await sfu_publisher._close_session(subscriber_session_id)
         return {"status": "closed"}
     except Exception as e:
