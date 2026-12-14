@@ -6,10 +6,29 @@ from typing import Any
 import httpx
 from httpx import HTTPStatusError
 from aiortc import RTCConfiguration, RTCIceServer, RTCPeerConnection, RTCSessionDescription
+from aioice import ice
+from aiortc import rtcicetransport
 
 from streaming.webrtc import CameraVideoTrack
 
 logger = logging.getLogger("bantai-server")
+_relay_only_ice_enabled = False
+
+
+def _enable_relay_only_ice() -> None:
+    """Force aiortc ICE gathering to use relay candidates only."""
+    global _relay_only_ice_enabled
+    if _relay_only_ice_enabled:
+        return
+
+    original_connection = rtcicetransport.Connection
+
+    def relay_connection(*args, **kwargs):
+        kwargs["transport_policy"] = ice.TransportPolicy.RELAY
+        return original_connection(*args, **kwargs)
+
+    rtcicetransport.Connection = relay_connection
+    _relay_only_ice_enabled = True
 
 class CloudflareSFUPublisher:
     """Publish the Pi's shared camera pipelines as named SFU tracks."""
@@ -20,6 +39,9 @@ class CloudflareSFUPublisher:
         self.turn_urls = [url.strip() for url in os.getenv("CF_SFU_TURN_URLS", "").split(",") if url.strip()]
         self.turn_username = os.getenv("CF_SFU_TURN_USERNAME", "").strip()
         self.turn_credential = os.getenv("CF_SFU_TURN_CREDENTIAL", "").strip()
+        self.relay_only = os.getenv("CF_SFU_RELAY_ONLY", "0").strip().lower() in {
+            "1", "true", "yes", "on"
+        }
         self.pc: RTCPeerConnection | None = None
         self.session_id: str | None = None
         self._connection_task: asyncio.Task | None = None
@@ -66,7 +88,16 @@ class CloudflareSFUPublisher:
                 ))
                 logger.info("SFU publisher configured with TURN relay (%d URL(s))", len(self.turn_urls))
             else:
+                if self.relay_only:
+                    raise RuntimeError(
+                        "CF_SFU_RELAY_ONLY requires CF_SFU_TURN_URLS to be configured"
+                    )
                 logger.warning("SFU publisher has no TURN server configured; using STUN only")
+            if self.relay_only:
+                _enable_relay_only_ice()
+                logger.warning(
+                    "SFU publisher relay-only ICE enabled; direct host and STUN candidates disabled"
+                )
             pc = RTCPeerConnection(RTCConfiguration(iceServers=ice_servers))
             self._log_peer_connection(pc, "publisher")
             session_id = None
