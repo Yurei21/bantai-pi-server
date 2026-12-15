@@ -36,6 +36,13 @@ app.include_router(router)
 async def startup_event():
     logger.info("Bantai Pi Server starting up...")
     logger.info("Dual CSI camera pipelines ready")
+    from services.imu_safety_service import imu_safety_service
+
+    try:
+        status = await imu_safety_service.start()
+        logger.info("MPU6050 safety monitor startup status: %s", status)
+    except (ImportError, OSError, RuntimeError, ValueError):
+        logger.exception("Could not start MPU6050 safety monitoring")
 
 @app.on_event("shutdown")
 async def shutdown_event():

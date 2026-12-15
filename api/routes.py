@@ -657,7 +657,7 @@ async def health():
     }
 
 
-@router.post("/api/imu/monitor/start", dependencies=[Depends(require_cloudflare_access)])
+@router.post("/api/imu/monitor/start")
 async def start_imu_monitor():
     try:
         return await imu_safety_service.start()
@@ -666,11 +666,11 @@ async def start_imu_monitor():
         raise HTTPException(status_code=503, detail=str(e)) from e
 
 
-@router.post("/api/imu/monitor/stop", dependencies=[Depends(require_cloudflare_access)])
+@router.post("/api/imu/monitor/stop")
 async def stop_imu_monitor():
     return await imu_safety_service.stop()
 
 
-@router.get("/api/imu/monitor/status", dependencies=[Depends(require_cloudflare_access)])
+@router.get("/api/imu/monitor/status")
 async def imu_monitor_status():
     return imu_safety_service.status()
