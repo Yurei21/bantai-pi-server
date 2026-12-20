@@ -60,4 +60,12 @@ async def shutdown_event():
 
 if __name__ == "__main__":
     logger.info(f"Starting server on {HOST}:{PORT}")
-    uvicorn.run("app:app", host=HOST, port=PORT, log_level="info", reload=False)
+    uvicorn.run(
+        "app:app",
+        host=HOST,
+        port=PORT,
+        log_level="info",
+        reload=False,
+        timeout_keep_alive=30,
+        timeout_graceful_shutdown=10,
+    )
